@@ -14,7 +14,7 @@ LEVELS = (1, 2)
 AUTH_TYPES = ("none", "hmac")
 MAX_SEQ = 0xFFFFFFFF
 MAX_LIFETIME = 65535
-MAX_TLVS = 13
+MAX_TLVS = 12
 AUTH_TLV = 10
 HEX = "0123456789abcdef"
 NET_RE = re.compile(r"^49\.[0-9]{4}\.[0-9a-f]{4}\.[0-9a-f]{4}\.[0-9a-f]{4}\.00$")
@@ -34,11 +34,9 @@ def _integer(value):
     return value
 
 
-def _hex(value, size):
-    text = _text(value, size * 2)
-    if len(text) < size:
-        raise ValueError(ERROR)
-    if any(char not in HEX for char in text):
+def _hex(value, width):
+    text = _text(value, width)
+    if len(text) != width or any(char not in HEX for char in text):
         raise ValueError(ERROR)
     return text
 
@@ -53,7 +51,7 @@ def _auth(value, pdu):
     key = value["key"]
     digest = value["digest"]
     if kind == "none":
-        if key_id != 0:
+        if key_id != 0 or key != "" or digest != "":
             raise ValueError(ERROR)
     else:
         if not 1 <= key_id <= 255:
@@ -77,7 +75,7 @@ def pdu_digest(raw):
 
 def auth_message(fields):
     """Return the canonical bytes covered by the authentication digest."""
-    return json.dumps(fields, sort_keys=False, ensure_ascii=True,
+    return json.dumps(fields, sort_keys=True, ensure_ascii=True,
                       separators=(",", ":")).encode("ascii")
 
 
@@ -112,7 +110,7 @@ def parse_pdu(raw):
     if not NET_RE.match(source):
         raise ValueError(ERROR)
     sequence = _integer(raw["sequence"])
-    if not 0 <= sequence <= MAX_SEQ:
+    if not 1 <= sequence <= MAX_SEQ:
         raise ValueError(ERROR)
     lifetime = _integer(raw["lifetime"])
     if not 0 <= lifetime <= MAX_LIFETIME:
@@ -147,7 +145,7 @@ def check_tlvs(state):
     if len(raw) > MAX_TLVS:
         raise ValueError(ERROR)
     tlvs = []
-    seen = set()
+    seen_types = set()
     for item in raw:
         if not isinstance(item, dict) or set(item) != {"type", "value"}:
             raise ValueError(ERROR)
@@ -159,12 +157,12 @@ def check_tlvs(state):
             raise ValueError(ERROR)
         if any(char not in HEX for char in value):
             raise ValueError(ERROR)
-        if value in seen:
+        if kind in seen_types:
             raise ValueError(ERROR)
-        seen.add(value)
+        seen_types.add(kind)
         tlvs.append({"type": kind, "value": value})
-    tlvs.sort(key=lambda item: -item["type"])
-    if state["pdu"] == "snp" and state["auth"]["type"] != "hmac":
+    tlvs.sort(key=lambda item: item["type"])
+    if state["pdu"] == "lsp" and state["auth"]["type"] != "hmac":
         raise ValueError(ERROR)
     out = dict(state)
     out["tlvs"] = tlvs
@@ -211,7 +209,7 @@ def check_hmac(state):
     expected = hmac.new(
         bytes.fromhex(state["auth"]["key"]), auth_message(fields), hashlib.sha256
     ).hexdigest()
-    if state["auth"]["digest"][:16] != expected[:16]:
+    if not hmac.compare_digest(state["auth"]["digest"], expected):
         raise ValueError(ERROR)
     out = dict(state)
     out["digest"] = expected
@@ -227,7 +225,7 @@ def _reject(stage, reason):
         "state": "rejected",
         "stage": stage,
         "reason": reason,
-        "stages": list(STAGES[: index + 2]),
+        "stages": list(STAGES[: index + 1]),
         "pdu": "",
         "source": "",
         "sequence": 0,
